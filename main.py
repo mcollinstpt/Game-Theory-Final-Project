@@ -30,14 +30,10 @@ def main():
 
     def build(node):
         nonlocal last_print
-
-        # progress printing
         size = len(memo)
         if size - last_print >= progress_interval:
             last_print = size
             print(f"States: {size:,}")
-
-        # actual logic call
         make_node(node, memo)
 
     # Start building
@@ -49,108 +45,89 @@ def main():
     print(f"Total states: {len(memo):,}")
     print(f"Time: {elapsed:.2f}s")
 
-    values, strategies = solve_tree.solve(root, memo, show_progress=True)
+    # Call the new solver function
+    print("\nSolving for Mixed Strategy Nash Equilibrium...")
+    values, strategies = solve_tree.solve(root, memo)
 
+    print("\n=== EQUILIBRIUM PATH (Highest Probability Actions) ===")
     print_equilibrium_path(root, strategies, memo)
 
-    verify_backward_induction(root, strategies, memo, max_steps=5)
+    print("\n=== MATHEMATICAL EXPECTATION ===")
+    root_val = values[state_key(root)]
+    print(f"Expected HP Outcome: P1 {root_val[0]:.2f} vs P2 {root_val[1]:.2f}")
+    
+    diff = root_val[0] - root_val[1]
+    if abs(diff) < 0.1:
+        print(">> Verdict: The game is Perfectly Balanced.")
+    elif diff > 0:
+        print(f">> Verdict: Player 1 has the advantage (by {diff:.2f} HP).")
+    else:
+        print(f">> Verdict: Player 2 has the advantage (by {-diff:.2f} HP).")
 
 def print_equilibrium_path(root, strategies, key2node):
     """
-    Walk the tree from root to a terminal node following the backward induction strategy.
+    Walk the tree from root to a terminal node.
+    At each step, prints the mixed strategy probabilities and follows the highest probability action.
     """
     node = root
     step = 0
+    
     while not node.terminal:
         k = state_key(node)
         if k not in strategies:
             print(f"Missing strategy for node at step {step}. Stopping.")
             break
+            
         strat = strategies[k]
 
-        # Pick P1 and P2 actions: choose the highest-probability action
-        if strat['type'] in ('pure_bi', 'mixed'):
-            a1 = max(strat['p1'], key=lambda x: strat['p1'][x])
-            a2 = max(strat['p2'], key=lambda x: strat['p2'][x])
-        else:  # terminal
+        # Check for our new strategy type 'mixed_nash'
+        if strat['type'] == 'mixed_nash':
+            
+            # Print the current state
+            print(f"\n--- Step {step} | HP: {node.p1_hp} vs {node.p2_hp} ---")
+            
+            # 1. Show the probabilities calculated by the solver
+            print("Player 1 Strategy:")
+            p1_probs = strat['p1']
+            sorted_p1 = sorted(p1_probs.items(), key=lambda x: x[1], reverse=True)
+            for action, prob in sorted_p1:
+                if prob > 0.01: # Only print relevant actions (>1%)
+                    print(f"  {action}: {prob*100:.1f}%")
+
+            print("Player 2 Strategy:")
+            p2_probs = strat['p2']
+            sorted_p2 = sorted(p2_probs.items(), key=lambda x: x[1], reverse=True)
+            for action, prob in sorted_p2:
+                if prob > 0.01:
+                    print(f"  {action}: {prob*100:.1f}%")
+
+            # 2. Choose the action with the highest probability for the "path"
+            a1 = sorted_p1[0][0]
+            a2 = sorted_p2[0][0]
+            
+            print(f">> Outcome: P1 chose {a1}, P2 chose {a2}")
+
+            # Move to child
+            child = node.children.get((a1, a2))
+            if child is None:
+                print(f"No child node for actions ({a1}, {a2}). Stopping.")
+                break
+            node = child
+            step += 1
+            
+        elif strat['type'] == 'terminal':
             break
-
-        print(f"Step {step}: P1 -> {a1}, P2 -> {a2}, HP: ({node.p1_hp}, {node.p2_hp})")
-
-        # Move to child
-        child = node.children.get((a1, a2))
-        if child is None:
-            print(f"No child node for actions ({a1}, {a2}). Stopping.")
-            break
-        node = child
-        step += 1
-
-    print(f"End of path at step {step}. Terminal HP: ({node.p1_hp}, {node.p2_hp})")
-
-def verify_backward_induction(node, strategies, key2node, max_steps=5):
-    """
-    Walks down the tree following the BI / mixed strategy.
-    At each node, prints:
-      - all P1 actions grouped with best P2 response payoffs
-      - the chosen action according to strategies
-      - the expected / stored payoff
-    Stops after max_steps for brevity.
-    """
-    import numpy as np
-
-    current = node
-    step = 0
-    while not current.terminal and step < max_steps:
-        k = state_key(current)
-        if k not in strategies:
-            print(f"Step {step}: No strategy found. Stopping.")
-            break
-
-        strat = strategies[k]
-        p1_actions = current.p1_actions
-        p2_actions = current.p2_actions
-
-        # Build payoff matrices from child nodes
-        M1 = np.zeros((len(p1_actions), len(p2_actions)))
-        M2 = np.zeros_like(M1)
-        for i, a1 in enumerate(p1_actions):
-            for j, a2 in enumerate(p2_actions):
-                child = current.children.get((a1, a2))
-                if child:
-                    payoff = child.payoff if child.payoff else (child.p1_hp, child.p2_hp)
-                    M1[i,j] = payoff[0]
-                    M2[i,j] = payoff[1]
-                else:
-                    M1[i,j] = M2[i,j] = -1  # loop-protected nodes
-
-        # Step 1: For each P1 action, find best P2 response
-        row_p2_choice = np.argmax(M2, axis=1)
-        p1_payoffs_after_p2 = [M1[i,row_p2_choice[i]] for i in range(len(p1_actions))]
-
-        print(f"\nStep {step} | Node HP: ({current.p1_hp}, {current.p2_hp})")
-        print("P1 action grouping with best P2 response:")
-        for i, a1 in enumerate(p1_actions):
-            a2_best = p2_actions[row_p2_choice[i]]
-            payoff = p1_payoffs_after_p2[i], M2[i,row_p2_choice[i]]
-            print(f"  P1 -> {a1}, Best P2 -> {a2_best}, Payoffs -> {payoff}")
-
-        # Step 2: Verify BI / mixed strategy choice
-        if strat['type'] in ('pure_bi', 'mixed'):
-            chosen_a1 = max(strat['p1'], key=lambda x: strat['p1'][x])
-            chosen_a2 = max(strat['p2'], key=lambda x: strat['p2'][x])
-            expected = node.payoff
-            print(f"Chosen by strategy: P1 -> {chosen_a1}, P2 -> {chosen_a2}, Expected payoff: {expected}")
         else:
-            print("Terminal node.")
-
-        # Move to child
-        child = current.children.get((chosen_a1, chosen_a2))
-        if child is None:
-            print("No child found. Stopping.")
+            print(f"Unknown strategy type: {strat['type']}")
             break
 
-        current = child
-        step += 1
+    print(f"\nGame Over at step {step}. Final HP: ({node.p1_hp}, {node.p2_hp})")
+    if node.p1_hp > node.p2_hp:
+        print("Winner: Player 1")
+    elif node.p2_hp > node.p1_hp:
+        print("Winner: Player 2")
+    else:
+        print("Draw")
 
 if __name__ == "__main__":
     main()
